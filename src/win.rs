@@ -14,10 +14,10 @@ use windows_sys::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
 };
 use windows_sys::Win32::System::Threading::Sleep;
-use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetSystemMetrics, MessageBoxW, MB_ICONINFORMATION, MB_OK, SM_CXSCREEN,
-    SM_CYSCREEN,
+    SM_CXVSCROLL, SM_CYSCREEN,
 };
 
 pub const WM_TRAY: u32 = 0x8000 + 1;
@@ -40,6 +40,15 @@ pub fn color(r: u8, g: u8, b: u8) -> COLORREF {
 
 pub fn scale(v: i32, dpi: u32) -> i32 {
     (v * dpi as i32 + 48) / 96
+}
+
+pub fn scrollbar_width(dpi: u32) -> i32 {
+    let width = unsafe { GetSystemMetricsForDpi(SM_CXVSCROLL, dpi) };
+    if width > 0 {
+        width
+    } else {
+        scale(17, dpi)
+    }
 }
 
 pub fn dpi_of(hwnd: HWND) -> u32 {

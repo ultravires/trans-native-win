@@ -12,19 +12,21 @@ use windows_sys::Win32::Graphics::Gdi::{
     MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, SRCCOPY, DT_END_ELLIPSIS, DT_NOPREFIX, DT_RIGHT,
     DT_SINGLELINE, DT_VCENTER,
 };
-use windows_sys::Win32::UI::Controls::{SetWindowTheme, EM_GETSEL, EM_SETSEL};
+use windows_sys::Win32::UI::Controls::{
+    SetWindowTheme, ShowScrollBar, EM_GETSEL, EM_LINESCROLL, EM_SETSEL,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_C, VK_ESCAPE};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, GetForegroundWindow, GetWindowRect,
     GetWindowTextLengthW, GetWindowTextW, LoadCursorW, MoveWindow, RegisterClassExW, SendMessageW,
-    SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow, CS_DROPSHADOW, ES_AUTOVSCROLL,
-    ES_MULTILINE, ES_NOHIDESEL, ES_READONLY, HTCAPTION, HTCLIENT, HWND_TOPMOST, IDC_ARROW,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOWNORMAL,
-    WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_NCHITTEST, WM_PAINT, WM_SETFONT, WM_SETTINGCHANGE,
-    WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
-    WS_VISIBLE, WS_VSCROLL,
+    SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow, WindowFromPoint, CS_DROPSHADOW,
+    ES_AUTOVSCROLL, ES_MULTILINE, ES_NOHIDESEL, ES_READONLY, HTCAPTION, HTCLIENT, HWND_TOPMOST,
+    IDC_ARROW, SB_VERT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOWNORMAL,
+    WA_INACTIVE, WHEEL_DELTA, WM_ACTIVATE, WM_CLOSE, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_SETFONT,
+    WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP, WS_VISIBLE, WS_VSCROLL,
 };
 
 use crate::app::{self, with_app, OverlayState, UiStatus};
@@ -36,6 +38,14 @@ const CLASS: &str = "TransNativeWinOverlay";
 const EDIT_SRC_ID: usize = 1;
 const EDIT_DST_ID: usize = 2;
 const SUBCLASS_ID: usize = 0x51;
+
+/// Both panes keep the whole text (matching the capture limit) so it can be
+/// scrolled through instead of being cut off.
+const SRC_MAX_CHARS: usize = 20000;
+const DST_MAX_CHARS: usize = 20000;
+
+/// Lines scrolled per mouse-wheel notch.
+const WHEEL_LINES: i32 = 3;
 
 pub struct OverlayControls {
     pub src: HWND,
@@ -108,14 +118,12 @@ unsafe fn create_edit(
     muted: bool,
 ) -> HWND {
     let class = wide("EDIT");
-    // The source preview is short and fixed to a few lines, so it does not
-    // need a scrollbar; the translation keeps one.
-    let mut style = WS_CHILD
+    // Long captures and long translations are taller than the card, so both
+    // panes can scroll; `layout` hides the source's bar while it is short.
+    let style = WS_CHILD
         | WS_VISIBLE
-        | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_NOHIDESEL) as u32;
-    if !muted {
-        style |= WS_VSCROLL;
-    }
+        | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_NOHIDESEL) as u32
+        | WS_VSCROLL;
     let edit = CreateWindowExW(
         0,
         class.as_ptr(),
@@ -210,11 +218,12 @@ pub fn show(
         a.overlay.copied_until = None;
     });
 
-    let source_display = display_text(&source, 1600);
-    let translation_display = display_text(&translation, 8000);
+    let source_display = display_text(&source, SRC_MAX_CHARS);
+    let translation_display = display_text(&translation, DST_MAX_CHARS);
     unsafe {
         if !src.is_null() {
             SetWindowTextW(src, wide(&source_display).as_ptr());
+            SendMessageW(src, EM_SETSEL, 0, 0);
         }
         SetWindowTextW(dst, wide(&translation_display).as_ptr());
     }
@@ -259,7 +268,7 @@ pub fn update(translation: String, status: UiStatus, detected: String, target: S
             a.overlay.target = target;
         }
     });
-    let display = display_text(&translation, 8000);
+    let display = display_text(&translation, DST_MAX_CHARS);
     unsafe {
         SetWindowTextW(dst, wide(&display).as_ptr());
     }
@@ -311,33 +320,12 @@ fn layout(anchor: Option<(i32, i32)>) {
     let margin = s(18);
     let header = s(44);
     let footer = s(30);
-    let width = s(500);
 
-    let src_display = display_text(&source, 1600);
-    let dst_display = display_text(&translation, 8000);
+    let src_display = display_text(&source, SRC_MAX_CHARS);
+    let dst_display = display_text(&translation, DST_MAX_CHARS);
 
-    let hdc = unsafe { GetDC(hwnd) };
-    let content_w = (width - margin * 2).max(s(80));
-    let src_h = if src_display.is_empty() {
-        0
-    } else {
-        ui::measure_height(hdc, &src_display, snapshot.small, content_w - s(4))
-            .clamp(snapshot.small_h, snapshot.small_h * 4 + s(6))
-    };
-    let dst_min = snapshot.line_h * 2 + s(8);
-    let dst_measured = ui::measure_height(hdc, &dst_display, snapshot.body, content_w - s(4));
-    let mut dst_h = dst_measured.clamp(dst_min, snapshot.line_h * 14);
-    unsafe {
-        ReleaseDC(hwnd, hdc);
-    }
-
-    let fixed = header
-        + s(4)
-        + if src_h > 0 { src_h + s(11) } else { 0 }
-        + s(10)
-        + footer;
-    let mut height = fixed + dst_h;
-
+    // The anchor picks the monitor, and the monitor's work area bounds how
+    // tall the card may be, so resolve both before measuring the text.
     let (cx, cy) = match anchor {
         Some(p) => p,
         None => {
@@ -358,14 +346,59 @@ fn layout(anchor: Option<(i32, i32)>) {
         }
     };
     let work = work_area(cx, cy);
-    let width = width.min(work.right - work.left - s(16)).max(s(220));
-    let max_h = work.bottom - work.top - s(40);
-    if height > max_h {
-        height = max_h;
-        dst_h = (height - fixed).max(snapshot.line_h * 2);
-        height = fixed + dst_h;
-    }
+    let width = s(500).min(work.right - work.left - s(16)).max(s(220));
     let content_w = (width - margin * 2).max(s(80));
+    let max_h = work.bottom - work.top - s(40);
+
+    // Measure at the widths the edit controls actually wrap at: the
+    // translation always keeps its scroll bar, the source only shows one
+    // when its text is taller than the preview.
+    let sbw = win::scrollbar_width(snapshot.dpi);
+    let text_w = |bar: bool| (content_w - s(4) - if bar { sbw } else { 0 }).max(s(40));
+    let hdc = unsafe { GetDC(hwnd) };
+    let src_full = ui::measure_height(hdc, &src_display, snapshot.small, text_w(false));
+    let dst_full = ui::measure_height(hdc, &dst_display, snapshot.body, text_w(true));
+    unsafe {
+        ReleaseDC(hwnd, hdc);
+    }
+
+    let gap = s(11);
+    let base = header + s(4) + s(10) + footer;
+    // Whole lines only: a fractional box height leaves a clipped half line
+    // peeking out under the preview.
+    let src_cap = snapshot.small_h * 6;
+    let dst_min = snapshot.line_h * 2 + s(8);
+    let dst_cap = snapshot.line_h * 14;
+
+    let mut src_h = if src_full > 0 { src_full.min(src_cap) } else { 0 };
+    let mut dst_h = dst_full.clamp(dst_min, dst_cap);
+    let total = |src_h: i32, dst_h: i32| {
+        base + if src_h > 0 { src_h + gap } else { 0 } + dst_h
+    };
+    let mut height = total(src_h, dst_h);
+
+    // Fit the work area: shrink the translation first, then the (already
+    // scrolling) source preview, each down to its last line.
+    if height > max_h {
+        let mut excess = height - max_h;
+        let take = excess.min((dst_h - dst_min).max(0));
+        dst_h -= take;
+        excess -= take;
+        if excess > 0 && src_h > 0 {
+            let take = excess.min((src_h - snapshot.small_h).max(0));
+            src_h -= take;
+            excess -= take;
+        }
+        if excess > 0 {
+            dst_h = (dst_h - excess).max(snapshot.line_h);
+        }
+    }
+    // A clipped preview ends on a whole line, so the divider does not cut a
+    // character in half.
+    if src_h > 0 && src_h < src_full {
+        src_h = (src_h / snapshot.small_h).max(1) * snapshot.small_h;
+    }
+    height = total(src_h, dst_h).min(max_h);
 
     let mut x = if anchor.is_some() {
         cx + s(14)
@@ -420,11 +453,11 @@ fn layout(anchor: Option<(i32, i32)>) {
 
         let src_y = header + s(2);
         if !src.is_null() {
-            if src_h > 0 {
-                MoveWindow(src, margin, src_y, content_w, src_h, 1);
-            } else {
-                MoveWindow(src, margin, src_y, content_w, 1, 1);
-            }
+            MoveWindow(src, margin, src_y, content_w, src_h.max(1), 1);
+            // Show the bar only when the preview is clipped, so short
+            // captures stay clean and long ones advertise the scrolling.
+            let overflowing = src_h > 0 && src_full > src_h;
+            ShowScrollBar(src, SB_VERT, overflowing as i32);
         }
         let divider_y = if src_h > 0 { src_y + src_h + s(5) } else { src_y + s(6) };
         let dst_y = divider_y + s(9);
@@ -486,12 +519,18 @@ fn display_text(text: &str, max_chars: usize) -> String {
     if text.is_empty() {
         return String::new();
     }
-    let cleaned = text.replace('\0', "");
+    // Edit controls break lines only on CRLF, while captures and the
+    // translation pipeline hand over bare LF; normalize to CRLF so the
+    // paragraphs keep their shape (and match the measurement).
+    let cleaned = text
+        .replace('\0', "")
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
     let mut out: String = cleaned.chars().take(max_chars).collect();
     if cleaned.chars().count() > max_chars {
         out.push('…');
     }
-    out.replace('\r', "")
+    out.replace('\n', "\r\n")
 }
 
 // ---------------------------------------------------------------------------
@@ -692,6 +731,21 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wparam: usize, lpar
             }
             0
         }
+        WM_MOUSEWHEEL => {
+            // Only reachable while the card itself holds the focus; send the
+            // wheel to the pane under the pointer.
+            let pt = POINT {
+                x: (lparam & 0xFFFF) as i16 as i32,
+                y: ((lparam >> 16) & 0xFFFF) as i16 as i32,
+            };
+            let target = WindowFromPoint(pt);
+            let (src, dst) = with_app(|a| (a.overlay.src, a.overlay.dst));
+            let edit = if target == src || target == dst { target } else { dst };
+            if !edit.is_null() {
+                SendMessageW(edit, WM_MOUSEWHEEL, wparam, lparam);
+            }
+            0
+        }
         WM_NCHITTEST => {
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
@@ -803,6 +857,29 @@ unsafe extern "system" fn edit_subclass(
                 }
             }
             DefSubclassProc(hwnd, msg, wparam, lparam)
+        }
+        WM_MOUSEWHEEL => {
+            // The wheel goes to the focused control, so hover over the other
+            // pane would scroll the wrong text; route it to the pane the
+            // pointer is over. If the scroll bar is hidden the control does
+            // not scroll on its own, so move the text explicitly.
+            let pt = POINT {
+                x: (lparam & 0xFFFF) as i16 as i32,
+                y: ((lparam >> 16) & 0xFFFF) as i16 as i32,
+            };
+            let target = WindowFromPoint(pt);
+            let (src, dst) = with_app(|a| (a.overlay.src, a.overlay.dst));
+            if !target.is_null() && target != hwnd && (target == src || target == dst) {
+                SendMessageW(target, msg, wparam, lparam);
+                return 0;
+            }
+            let delta = ((wparam >> 16) & 0xFFFF) as i16 as i32;
+            let mut lines = (delta as f64 / WHEEL_DELTA as f64).round() as i32;
+            if lines == 0 && delta != 0 {
+                lines = delta.signum();
+            }
+            SendMessageW(hwnd, EM_LINESCROLL, 0, (-lines * WHEEL_LINES) as isize);
+            0
         }
         _ => DefSubclassProc(hwnd, msg, wparam, lparam),
     }
