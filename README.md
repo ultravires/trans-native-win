@@ -4,7 +4,7 @@ Windows 版本的 [trans-native](https://github.com/ultravires/trans-native)：�
 
 ## 功能
 
-- **划词翻译 `Ctrl+Alt+D`** — 选中任意文本后按下，模拟复制读取选区并弹出浮层；原剪贴板内容（全部格式）会自动还原。
+- **划词翻译 `Ctrl+Alt+D`** — 选中任意文本后按下，模拟复制读取选区并弹出浮层；原剪贴板内容（文本、图片、文件列表等内存格式）会自动还原。
 - **翻译剪贴板 `Ctrl+Alt+S`** — 直接翻译剪贴板文本。
 - **输入翻译 `Ctrl+Alt+A`** — 带输入框的面板，`Enter` 或点击「翻译」按钮翻译，`Shift+Enter` 换行。
 - **浮层交互** — `Esc` 关闭，`Ctrl+C` 复制译文（无选区时复制全文），点击 × 关闭，失焦自动隐藏，可拖动。
@@ -47,7 +47,7 @@ trans-native-win.exe --translate "Hello, world!"
 ## 配置与日志
 
 - 配置：`%APPDATA%\TransNativeWin\config.json`（目标语言、翻译服务、开机启动）
-- 日志：`%APPDATA%\TransNativeWin\app.log`（仅异常时写入，超过 256 KB 自动轮转）
+- 日志：`%APPDATA%\TransNativeWin\app.log`（记录热键捕获结果与异常，超过 256 KB 自动轮转）
 
 ## 结构
 

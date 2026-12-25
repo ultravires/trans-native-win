@@ -95,7 +95,7 @@ pub fn dwm_dark(hwnd: HWND, dark: bool) {
     }
 }
 
-fn open_clipboard_retry() -> bool {
+pub(crate) fn open_clipboard_retry() -> bool {
     unsafe {
         for _ in 0..6 {
             if OpenClipboard(null_mut()) != 0 {

@@ -658,17 +658,21 @@ pub fn start_selection() {
         }
     });
     if busy {
+        win::log("selection: ignored, capture still busy");
         return;
     }
+    win::log("selection: requested");
     let (ctl, id) = with_app(|a| {
         a.next_job += 1;
         (a.ctl, a.next_job)
     });
     // HWND is not `Send`; cross the thread boundary as an opaque integer.
     let ctl_addr = ctl as usize;
+    // A small stack is tempting here, but Windows' clipboard and shell formats
+    // are stack-hungry: with 256 KiB the old OLE restore overflowed and killed
+    // the process whenever the clipboard held rich content. Use the default.
     let _ = std::thread::Builder::new()
         .name("capture".to_string())
-        .stack_size(256 * 1024)
         .spawn(move || {
             let result = clipboard::capture_selection();
             post_boxed(
@@ -724,9 +728,10 @@ fn spawn_translation(
 ) {
     let text = trans::clamp_text(&text);
     let ctl_addr = ctl as usize;
+    // WinHTTP/TLS and JSON parsing are deeper than they look; use the default
+    // stack here too rather than the 256 KiB the capture thread used to get.
     let _ = std::thread::Builder::new()
         .name("translate".to_string())
-        .stack_size(256 * 1024)
         .spawn(move || {
             let start = Instant::now();
             let result = trans::translate(&text, &target, &provider);
