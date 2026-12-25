@@ -11,6 +11,7 @@ mod http;
 mod lang;
 mod overlay;
 mod panel;
+mod settings;
 mod trans;
 mod ui;
 mod win;

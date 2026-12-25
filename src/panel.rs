@@ -25,9 +25,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, GetWindowRect, GetWindowTextLengthW,
     GetWindowTextW, LoadCursorW, MoveWindow, RegisterClassExW, SendMessageW, SetForegroundWindow,
     SetWindowPos, SetWindowTextW, ShowWindow, BS_OWNERDRAW, CS_DROPSHADOW, ES_AUTOVSCROLL,
-    ES_MULTILINE, ES_NOHIDESEL, ES_READONLY, ES_WANTRETURN, HTCAPTION, HTCLIENT, HWND_TOPMOST,
-    IDC_ARROW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNORMAL, WM_CHAR, WM_CLOSE,
-    WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED,
+    EN_CHANGE, ES_MULTILINE, ES_NOHIDESEL, ES_READONLY, ES_WANTRETURN, HTCAPTION, HTCLIENT,
+    HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNORMAL, WM_CHAR,
+    WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED,
     WM_DRAWITEM, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_NCHITTEST, WM_PAINT, WM_SETFONT,
     WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_POPUP, WS_VISIBLE, WS_VSCROLL,
@@ -647,6 +647,9 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: usize, lparam
             if id == BUTTON_ID && code == BN_CLICKED {
                 app::panel_translate_now();
                 return 0;
+            }
+            if id == EDIT_SRC_ID && code == EN_CHANGE {
+                app::panel_source_changed();
             }
             0
         }

@@ -6,9 +6,10 @@ Windows 版本的 [trans-native](https://github.com/ultravires/trans-native)：�
 
 - **划词翻译 `Ctrl+Alt+D`** — 选中任意文本后按下，模拟复制读取选区并弹出浮层；原剪贴板内容（文本、图片、文件列表等内存格式）会自动还原。
 - **翻译剪贴板 `Ctrl+Alt+S`** — 直接翻译剪贴板文本。
-- **输入翻译 `Ctrl+Alt+A`** — 带输入框的面板，`Enter` 或点击「翻译」按钮翻译，`Shift+Enter` 换行。
+- **输入翻译 `Ctrl+Alt+A`** — 带输入框的面板，`Enter` 或点击「翻译」按钮翻译，`Shift+Enter` 换行；输入内容一旦修改，旧译文立即清空，按 `Enter` 重新翻译。
 - **浮层交互** — 识别文本与译文较长时可滚轮上下滚动查看；`Esc` 关闭，`Ctrl+C` 复制译文（无选区时复制全文），点击 × 关闭，失焦自动隐藏，可拖动。
-- **托盘菜单** — 双击唤出输入框；右键切换目标语言、翻译服务、开机启动，打开配置目录，查看快捷键，退出。
+- **设置** — 托盘右键「设置…」可自定义三个快捷键（点击后直接按新组合键，`Delete` 恢复默认），并选择重新打开面板时是否保留上次的输入与译文。
+- **托盘菜单** — 双击唤出输入框；右键切换目标语言、翻译服务、设置、开机启动，打开配置目录，查看快捷键，退出。
 - 深色模式跟随系统、Per-Monitor V2 DPI、圆角窗口、无闪烁双缓冲绘制。
 
 ## 翻译服务
@@ -46,8 +47,12 @@ trans-native-win.exe --translate "Hello, world!"
 
 ## 配置与日志
 
-- 配置：`%APPDATA%\TransNativeWin\config.json`（目标语言、翻译服务、开机启动）
-- 日志：`%APPDATA%\TransNativeWin\app.log`（记录热键捕获结果与异常，超过 256 KB 自动轮转）
+- 配置：`%APPDATA%\TransNativeWin\config.json`
+  - `target` / `provider`：目标语言、翻译服务
+  - `hotkey_selection` / `hotkey_panel` / `hotkey_clipboard`：三个全局快捷键，如 `"Ctrl+Alt+D"`
+  - `restore_last`：重新打开面板时是否保留上次输入与译文（默认 `true`）
+- 日志：`%APPDATA%\TransNativeWin\app.log`（记录热键注册结果与异常，超过 256 KB 自动轮转）
+- 开机启动由注册表 `HKCU\...\Run` 管理，可在托盘菜单中切换。
 
 ## 结构
 

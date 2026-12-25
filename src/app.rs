@@ -18,11 +18,11 @@ use windows_sys::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, SetFocus, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+    RegisterHotKey, SetFocus, UnregisterHotKey,
 };
 use windows_sys::Win32::UI::Shell::{
     ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
-    NOTIFYICONDATAW,
+    NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
@@ -37,6 +37,7 @@ use crate::config::{self, Config};
 use crate::lang;
 use crate::overlay;
 use crate::panel;
+use crate::settings;
 use crate::trans;
 use crate::ui::{self, Theme, UiRes, UiSnapshot};
 use crate::win::{self, wide};
@@ -56,6 +57,7 @@ const IDM_AUTOSTART: usize = 1300;
 const IDM_OPEN_DIR: usize = 1301;
 const IDM_ABOUT: usize = 1302;
 const IDM_EXIT: usize = 1303;
+const IDM_SETTINGS: usize = 1304;
 
 pub const TIMER_PANEL_COPY: usize = 2;
 pub const TIMER_OVERLAY_COPY: usize = 1;
@@ -146,6 +148,9 @@ pub struct PanelState {
     pub status: UiStatus,
     pub detected: String,
     pub target: String,
+    /// The exact source text the shown translation was produced from. When
+    /// the input drifts away from it, the translation is stale and is cleared.
+    pub translated_source: String,
     pub visible: bool,
     pub shown_at: Instant,
     pub close_rect: RECT,
@@ -162,6 +167,7 @@ impl Default for PanelState {
             status: UiStatus::Idle,
             detected: String::new(),
             target: String::new(),
+            translated_source: String::new(),
             visible: false,
             shown_at: Instant::now(),
             close_rect: RECT {
@@ -183,6 +189,7 @@ pub struct App {
     pub panel_hwnd: HWND,
     pub overlay: OverlayState,
     pub panel: PanelState,
+    pub settings: settings::SettingsState,
     pub ui: UiRes,
     pub retired: Vec<UiRes>,
     pub theme: Theme,
@@ -242,6 +249,7 @@ pub unsafe fn run() -> i32 {
     register_ctl_class(hinst);
     overlay::register(hinst);
     panel::register(hinst);
+    settings::register(hinst);
 
     let mutex_name = wide("Local\\TransNativeWin.SingleInstance");
     let mutex = CreateMutexW(null(), 0, mutex_name.as_ptr());
@@ -286,6 +294,7 @@ pub unsafe fn run() -> i32 {
         panel_hwnd: null_mut(),
         overlay: OverlayState::default(),
         panel: PanelState::default(),
+        settings: settings::SettingsState::default(),
         ui,
         retired: Vec::new(),
         theme,
@@ -303,7 +312,7 @@ pub unsafe fn run() -> i32 {
 
     add_tray();
     register_hotkeys(ctl);
-    show_panel(false);
+    show_panel();
 
     let mut msg = MSG::default();
     while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
@@ -343,13 +352,13 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wparam: usize, lparam: 
             0
         }
         win::WM_SHOW_PANEL => {
-            show_panel(true);
+            show_panel();
             0
         }
         WM_HOTKEY => {
             match wparam as i32 {
                 HOTKEY_SELECTION => start_selection(),
-                HOTKEY_PANEL => show_panel(true),
+                HOTKEY_PANEL => show_panel(),
                 HOTKEY_CLIPBOARD => translate_clipboard(),
                 _ => {}
             }
@@ -390,7 +399,13 @@ fn cleanup() {
 // Tray icon and menu
 
 pub fn add_tray() {
-    let (ctl, icon) = with_app(|a| (a.ctl, a.icon));
+    let (ctl, icon, tip) = with_app(|a| {
+        (
+            a.ctl,
+            a.icon,
+            format!("译 · 划词翻译（{}）", a.config.hotkey_selection),
+        )
+    });
     unsafe {
         let mut nid = NOTIFYICONDATAW::default();
         nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
@@ -399,16 +414,36 @@ pub fn add_tray() {
         nid.uFlags = NIF_MESSAGE | NIF_TIP | NIF_ICON;
         nid.uCallbackMessage = win::WM_TRAY;
         nid.hIcon = icon;
-        let tip: Vec<u16> = "译 · 划词翻译（Ctrl+Alt+D）"
-            .encode_utf16()
-            .take(127)
-            .collect();
+        let tip: Vec<u16> = tip.encode_utf16().take(127).collect();
         nid.szTip[..tip.len()].copy_from_slice(&tip);
         let ok = Shell_NotifyIconW(NIM_ADD, &nid) != 0;
         if !ok {
             win::log("tray icon registration failed");
         }
         with_app(|a| a.tray_added = ok);
+    }
+}
+
+fn update_tray_tip() {
+    let (ctl, tip, added) = with_app(|a| {
+        (
+            a.ctl,
+            format!("译 · 划词翻译（{}）", a.config.hotkey_selection),
+            a.tray_added,
+        )
+    });
+    if !added {
+        return;
+    }
+    unsafe {
+        let mut nid = NOTIFYICONDATAW::default();
+        nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+        nid.hWnd = ctl;
+        nid.uID = 1;
+        nid.uFlags = NIF_TIP;
+        let tip: Vec<u16> = tip.encode_utf16().take(127).collect();
+        nid.szTip[..tip.len()].copy_from_slice(&tip);
+        Shell_NotifyIconW(NIM_MODIFY, &nid);
     }
 }
 
@@ -430,7 +465,7 @@ fn remove_tray() {
 fn on_tray_event(ctl: HWND, event: u32) {
     // WM_LBUTTONUP, WM_LBUTTONDBLCLK, WM_RBUTTONUP, WM_CONTEXTMENU
     match event {
-        0x0202 | 0x0203 => show_panel(true),
+        0x0202 | 0x0203 => show_panel(),
         0x0205 | 0x007B => unsafe { show_menu(ctl) },
         _ => {}
     }
@@ -453,9 +488,12 @@ unsafe fn show_menu(ctl: HWND) {
         AppendMenuW(provider_menu, flags, IDM_PROVIDER_BASE + i, wide(name).as_ptr());
     }
 
-    AppendMenuW(menu, MF_STRING, IDM_SELECTION, wide("划词翻译\tCtrl+Alt+D").as_ptr());
-    AppendMenuW(menu, MF_STRING, IDM_CLIPBOARD, wide("翻译剪贴板\tCtrl+Alt+S").as_ptr());
-    AppendMenuW(menu, MF_STRING, IDM_PANEL, wide("输入翻译\tCtrl+Alt+A").as_ptr());
+    let selection = format!("划词翻译\t{}", cfg.hotkey_selection);
+    let clipboard = format!("翻译剪贴板\t{}", cfg.hotkey_clipboard);
+    let panel = format!("输入翻译\t{}", cfg.hotkey_panel);
+    AppendMenuW(menu, MF_STRING, IDM_SELECTION, wide(&selection).as_ptr());
+    AppendMenuW(menu, MF_STRING, IDM_CLIPBOARD, wide(&clipboard).as_ptr());
+    AppendMenuW(menu, MF_STRING, IDM_PANEL, wide(&panel).as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     AppendMenuW(menu, MF_POPUP, target_menu as usize, wide("目标语言").as_ptr());
     AppendMenuW(menu, MF_POPUP, provider_menu as usize, wide("翻译服务").as_ptr());
@@ -466,6 +504,7 @@ unsafe fn show_menu(ctl: HWND) {
         IDM_AUTOSTART,
         wide("开机启动").as_ptr(),
     );
+    AppendMenuW(menu, MF_STRING, IDM_SETTINGS, wide("设置…").as_ptr());
     AppendMenuW(menu, MF_STRING, IDM_OPEN_DIR, wide("打开配置目录").as_ptr());
     AppendMenuW(menu, MF_STRING, IDM_ABOUT, wide("关于 / 快捷键").as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
@@ -495,7 +534,9 @@ fn handle_menu(cmd: usize) {
     } else if cmd == IDM_CLIPBOARD {
         translate_clipboard();
     } else if cmd == IDM_PANEL {
-        show_panel(true);
+        show_panel();
+    } else if cmd == IDM_SETTINGS {
+        settings::show();
     } else if (IDM_TARGET_BASE..IDM_TARGET_BASE + 64).contains(&cmd) {
         let index = cmd - IDM_TARGET_BASE;
         if let Some((code, _)) = config::TARGETS.get(index) {
@@ -540,16 +581,19 @@ fn invalidate_windows() {
 }
 
 fn about() {
-    let ctl = with_app(|a| a.ctl);
-    let text = "译 · TransNative for Windows 1.0\n\n\
-        Ctrl+Alt+D    划词翻译\n\
-        Ctrl+Alt+A    输入翻译\n\
-        Ctrl+Alt+S    翻译剪贴板\n\n\
-        选择文字后按 Ctrl+Alt+D 即可翻译。\n\
+    let (ctl, cfg) = with_app(|a| (a.ctl, a.config.clone()));
+    let text = format!(
+        "译 · TransNative for Windows 1.0\n\n\
+        {}    划词翻译\n\
+        {}    输入翻译\n\
+        {}    翻译剪贴板\n\n\
+        选择文字后按 {} 即可翻译。\n\
         Esc 关闭窗口；在译文中按 Ctrl+C 可复制。\n\n\
-        目标语言与翻译服务可在托盘图标的右键菜单中切换。\n\
-        配置保存在 %APPDATA%\\TransNativeWin\\config.json。";
-    win::info_box(ctl, text, "关于 译");
+        目标语言、翻译服务与快捷键可在托盘图标的右键菜单中切换。\n\
+        配置保存在 %APPDATA%\\TransNativeWin\\config.json。",
+        cfg.hotkey_selection, cfg.hotkey_panel, cfg.hotkey_clipboard, cfg.hotkey_selection
+    );
+    win::info_box(ctl, &text, "关于 译");
 }
 
 fn open_data_dir() {
@@ -634,15 +678,108 @@ fn set_autostart(enabled: bool) {
 // ---------------------------------------------------------------------------
 // Hotkeys
 
-unsafe fn register_hotkeys(ctl: HWND) {
-    let mods = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
-    let d = RegisterHotKey(ctl, HOTKEY_SELECTION, mods, 'D' as u32) != 0;
-    let a = RegisterHotKey(ctl, HOTKEY_PANEL, mods, 'A' as u32) != 0;
-    let s = RegisterHotKey(ctl, HOTKEY_CLIPBOARD, mods, 'S' as u32) != 0;
-    with_app(|app| app.hotkeys_ok = [d, a, s]);
-    if !(d && a && s) {
-        win::log(&format!("hotkey registration: selection={d} panel={a} clipboard={s}"));
+const HOTKEY_IDS: [i32; 3] = [HOTKEY_SELECTION, HOTKEY_PANEL, HOTKEY_CLIPBOARD];
+
+unsafe fn unregister_all(ctl: HWND) {
+    for id in HOTKEY_IDS {
+        UnregisterHotKey(ctl, id);
     }
+}
+
+unsafe fn register_all(ctl: HWND, cfg: &Config) -> [bool; 3] {
+    let codes = [
+        &cfg.hotkey_selection,
+        &cfg.hotkey_panel,
+        &cfg.hotkey_clipboard,
+    ];
+    let mut ok = [false; 3];
+    for (i, code) in codes.iter().enumerate() {
+        if let Some(hotkey) = config::parse_hotkey(code) {
+            ok[i] = RegisterHotKey(ctl, HOTKEY_IDS[i], hotkey.modifiers(), hotkey.vk) != 0;
+        }
+    }
+    ok
+}
+
+unsafe fn register_hotkeys(ctl: HWND) {
+    let cfg = with_app(|a| a.config.clone());
+    unregister_all(ctl);
+    let ok = register_all(ctl, &cfg);
+    with_app(|app| app.hotkeys_ok = ok);
+    if !ok.iter().all(|value| *value) {
+        win::log(&format!(
+            "hotkey registration: selection={} panel={} clipboard={}",
+            ok[0], ok[1], ok[2]
+        ));
+    }
+}
+
+/// Register a new binding for one of the three actions. On failure the
+/// previous bindings are restored so the app never loses its hotkeys.
+pub fn set_hotkey(index: usize, value: String) -> Result<(), String> {
+    if config::parse_hotkey(&value).is_none() {
+        return Err("不支持的快捷键组合。".to_string());
+    }
+    let (ctl, current) = with_app(|a| (a.ctl, a.config.clone()));
+    let mut candidate = current.clone();
+    match index {
+        0 => candidate.hotkey_selection = value,
+        1 => candidate.hotkey_panel = value,
+        2 => candidate.hotkey_clipboard = value,
+        _ => return Err("未知的快捷键。".to_string()),
+    }
+    if candidate.hotkey_selection == candidate.hotkey_panel
+        || candidate.hotkey_selection == candidate.hotkey_clipboard
+        || candidate.hotkey_panel == candidate.hotkey_clipboard
+    {
+        return Err("该快捷键已被其他功能使用。".to_string());
+    }
+
+    unsafe {
+        unregister_all(ctl);
+        let ok = register_all(ctl, &candidate);
+        if !ok.iter().all(|value| *value) {
+            unregister_all(ctl);
+            let restored = register_all(ctl, &current);
+            with_app(|a| a.hotkeys_ok = restored);
+            return Err("快捷键注册失败，可能已被其他程序占用。".to_string());
+        }
+    }
+    with_app(|a| {
+        a.config = candidate;
+        a.config.save();
+        a.hotkeys_ok = [true; 3];
+    });
+    update_tray_tip();
+    Ok(())
+}
+
+/// While the settings window is capturing a key, the app's own hotkeys are
+/// unregistered: otherwise Windows would deliver an existing combination as
+/// `WM_HOTKEY` instead of letting the settings window see the keystroke.
+pub fn suspend_hotkeys() {
+    let ctl = with_app(|a| a.ctl);
+    unsafe {
+        unregister_all(ctl);
+    }
+}
+
+pub fn resume_hotkeys() {
+    let (ctl, cfg) = with_app(|a| (a.ctl, a.config.clone()));
+    unsafe {
+        unregister_all(ctl);
+        let ok = register_all(ctl, &cfg);
+        with_app(|a| a.hotkeys_ok = ok);
+    }
+}
+
+pub fn default_hotkey(index: usize) -> String {
+    match index {
+        1 => config::DEFAULT_PANEL_HOTKEY,
+        2 => config::DEFAULT_CLIPBOARD_HOTKEY,
+        _ => config::DEFAULT_SELECTION_HOTKEY,
+    }
+    .to_string()
 }
 
 // ---------------------------------------------------------------------------
@@ -857,7 +994,7 @@ fn on_translated(outcome: TransOutcome) {
 // ---------------------------------------------------------------------------
 // Panel entry points
 
-pub fn show_panel(prefill: bool) {
+pub fn show_panel() {
     let hwnd = ensure_panel();
     if hwnd.is_null() {
         return;
@@ -872,34 +1009,31 @@ pub fn show_panel(prefill: bool) {
         return;
     }
 
-    // Re-opening the panel keeps whatever the user was working on; the
-    // clipboard is only pulled in when the input is still empty.
-    let existing = panel::source_text().trim().to_string();
-    let from_clipboard = prefill && existing.is_empty();
-    let text = if from_clipboard {
-        win::get_clipboard_text().unwrap_or_default().trim().to_string()
-    } else {
-        existing
-    };
-
+    // Re-opening the panel keeps whatever the user was working on unless the
+    // user turned that off in the settings; the clipboard is never pulled in
+    // automatically.
+    let restore = with_app(|a| a.config.restore_last);
     with_app(|a| {
         a.panel.visible = true;
         a.panel.shown_at = Instant::now();
         a.panel.copied_until = None;
-        if from_clipboard || text.is_empty() {
+        if !restore {
             a.panel.status = UiStatus::Idle;
             a.panel.detected.clear();
             a.panel.target.clear();
+            a.panel.translated_source.clear();
+            a.panel_job = None;
         }
     });
-
-    if from_clipboard && !text.is_empty() {
-        panel::set_source(&text, true);
+    if !restore {
+        // Must run outside `with_app`: SetWindowTextW delivers EN_CHANGE
+        // synchronously, and that handler takes the same lock.
+        panel::set_source("", false);
+        panel::set_result("");
     }
     panel::show_window();
-
-    if from_clipboard && !text.is_empty() {
-        start_panel_translation();
+    if !restore {
+        panel::set_status();
     }
 }
 
@@ -946,6 +1080,7 @@ fn start_panel_translation() {
 
     let text = trans::clamp_text(&text);
     let (detected, target) = lang::resolve_target(&text, &cfg.target);
+    let submitted = text.clone();
     let (ctl, id) = with_app(|a| {
         a.next_job += 1;
         let id = a.next_job;
@@ -953,12 +1088,39 @@ fn start_panel_translation() {
         a.panel.status = UiStatus::Loading;
         a.panel.detected = detected;
         a.panel.target = target;
+        a.panel.translated_source = submitted;
         (a.ctl, id)
     });
 
     panel::set_result("正在翻译…");
     panel::set_status();
     spawn_translation(text, cfg.target, cfg.provider, id, ctl);
+}
+
+/// Called on every `EN_CHANGE` of the input box. Any edit makes the shown
+/// translation (and any translation still in flight) stale, so the result is
+/// cleared instead of silently describing text the user has deleted.
+pub fn panel_source_changed() {
+    if APP.get().is_none() {
+        return;
+    }
+    let current = panel::source_text().trim().to_string();
+    let stale = with_app(|a| {
+        if !a.panel.visible || current == a.panel.translated_source {
+            return false;
+        }
+        a.panel.translated_source.clear();
+        a.panel_job = None;
+        a.panel.status = UiStatus::Idle;
+        a.panel.detected.clear();
+        a.panel.target.clear();
+        a.panel.copied_until = None;
+        true
+    });
+    if stale {
+        panel::set_result("");
+        panel::set_status();
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -980,6 +1142,37 @@ fn ensure_panel() -> HWND {
         });
     }
     hwnd
+}
+
+pub fn ensure_settings() -> HWND {
+    let existing = with_app(|a| a.settings.hwnd);
+    if !existing.is_null() {
+        return existing;
+    }
+    let (owner, hinst, snapshot) = with_app(|a| (a.ctl, a.hinst, a.ui.snapshot()));
+    let hwnd = unsafe { settings::create(owner, hinst, snapshot) };
+    if !hwnd.is_null() {
+        with_app(|a| a.settings.hwnd = hwnd);
+    }
+    hwnd
+}
+
+pub fn hide_settings() {
+    let hwnd = with_app(|a| a.settings.hwnd);
+    let was_capturing = with_app(|a| a.settings.capture.is_some());
+    with_app(|a| {
+        a.settings.capture = None;
+        a.settings.error.clear();
+    });
+    if !hwnd.is_null() {
+        unsafe {
+            ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+    // Closing the window while it captured a key interrupted the suspension.
+    if was_capturing {
+        resume_hotkeys();
+    }
 }
 
 pub fn ensure_overlay() -> HWND {
@@ -1038,6 +1231,7 @@ pub fn refresh_theme() {
     if changed {
         overlay::apply_theme();
         panel::apply_theme();
+        settings::apply_theme();
         invalidate_windows();
     }
 }
@@ -1058,6 +1252,7 @@ pub fn ensure_dpi(dpi: u32) {
     if changed {
         overlay::apply_theme();
         panel::apply_theme();
+        settings::apply_theme();
     }
 }
 
