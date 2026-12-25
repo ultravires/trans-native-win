@@ -57,7 +57,6 @@ const IDM_OPEN_DIR: usize = 1301;
 const IDM_ABOUT: usize = 1302;
 const IDM_EXIT: usize = 1303;
 
-pub const TIMER_PANEL_DEBOUNCE: usize = 1;
 pub const TIMER_PANEL_COPY: usize = 2;
 pub const TIMER_OVERLAY_COPY: usize = 1;
 
@@ -150,7 +149,6 @@ pub struct PanelState {
     pub visible: bool,
     pub shown_at: Instant,
     pub close_rect: RECT,
-    pub last_src: String,
     pub copied_until: Option<Instant>,
     pub positioned: bool,
 }
@@ -172,7 +170,6 @@ impl Default for PanelState {
                 right: 0,
                 bottom: 0,
             },
-            last_src: String::new(),
             copied_until: None,
             positioned: false,
         }
@@ -888,7 +885,6 @@ pub fn show_panel(prefill: bool) {
             a.panel.status = UiStatus::Idle;
             a.panel.detected.clear();
             a.panel.target.clear();
-            a.panel.last_src.clear();
         }
     });
 
@@ -898,7 +894,7 @@ pub fn show_panel(prefill: bool) {
     panel::show_window();
 
     if from_clipboard && !text.is_empty() {
-        start_panel_translation(true);
+        start_panel_translation();
     }
 }
 
@@ -914,32 +910,10 @@ pub fn hide_panel() {
     });
     if !hwnd.is_null() {
         unsafe {
-            KillTimer(hwnd, TIMER_PANEL_DEBOUNCE);
             KillTimer(hwnd, TIMER_PANEL_COPY);
             ShowWindow(hwnd, SW_HIDE);
         }
     }
-}
-
-pub fn panel_source_changed() {
-    let hwnd = with_app(|a| a.panel_hwnd);
-    if hwnd.is_null() {
-        return;
-    }
-    unsafe {
-        SetTimer(hwnd, TIMER_PANEL_DEBOUNCE, 700, None);
-    }
-}
-
-pub fn panel_debounce_fired() {
-    let hwnd = with_app(|a| a.panel_hwnd);
-    if hwnd.is_null() {
-        return;
-    }
-    unsafe {
-        KillTimer(hwnd, TIMER_PANEL_DEBOUNCE);
-    }
-    start_panel_translation(false);
 }
 
 pub fn panel_translate_now() {
@@ -947,13 +921,10 @@ pub fn panel_translate_now() {
     if hwnd.is_null() {
         return;
     }
-    unsafe {
-        KillTimer(hwnd, TIMER_PANEL_DEBOUNCE);
-    }
-    start_panel_translation(true);
+    start_panel_translation();
 }
 
-fn start_panel_translation(force: bool) {
+fn start_panel_translation() {
     let text = panel::source_text();
     let text = text.trim().to_string();
     if text.is_empty() {
@@ -966,10 +937,7 @@ fn start_panel_translation(force: bool) {
         return;
     }
 
-    let (cfg, already) = with_app(|a| (a.config.clone(), a.panel.last_src == text));
-    if !force && already {
-        return;
-    }
+    let cfg = with_app(|a| a.config.clone());
 
     let text = trans::clamp_text(&text);
     let (detected, target) = lang::resolve_target(&text, &cfg.target);
@@ -977,7 +945,6 @@ fn start_panel_translation(force: bool) {
         a.next_job += 1;
         let id = a.next_job;
         a.panel_job = Some(id);
-        a.panel.last_src = text.clone();
         a.panel.status = UiStatus::Loading;
         a.panel.detected = detected;
         a.panel.target = target;

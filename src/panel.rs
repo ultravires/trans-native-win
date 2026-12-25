@@ -1,4 +1,4 @@
-//! The input / live-translation panel.
+//! The input translation panel.
 
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
@@ -14,8 +14,11 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::UI::Controls::{
     SetWindowTheme, DRAWITEMSTRUCT, EM_GETSEL, EM_SETSEL, ODS_SELECTED,
 };
+use windows_sys::Win32::UI::Input::Ime::{
+    ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext, GCS_COMPSTR,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, SetFocus, VK_C, VK_ESCAPE, VK_RETURN,
+    GetKeyState, SetFocus, VK_C, VK_CONTROL, VK_ESCAPE, VK_RETURN, VK_SHIFT,
 };
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -40,7 +43,6 @@ const EDIT_SRC_ID: usize = 1;
 const EDIT_DST_ID: usize = 2;
 const BUTTON_ID: usize = 3;
 const SUBCLASS_ID: usize = 0x71;
-const EN_CHANGE: u32 = 0x0300;
 const BN_CLICKED: u32 = 0;
 
 pub struct PanelControls {
@@ -541,10 +543,15 @@ fn paint(hwnd: HWND) {
         } else {
             snapshot.theme.muted
         };
+        let (hint, hint_w) = if w >= s(560) {
+            ("Enter 翻译 · Shift+Enter 换行 · Esc 关闭", s(300))
+        } else {
+            ("Enter 翻译 · Esc 关闭", s(170))
+        };
         let status_rect = RECT {
             left: margin,
             top: footer_y,
-            right: w - margin - s(220),
+            right: w - margin - hint_w - s(8),
             bottom: h - s(4),
         };
         ui::draw_text(
@@ -556,14 +563,14 @@ fn paint(hwnd: HWND) {
             DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
         );
         let hint_rect = RECT {
-            left: w - margin - s(240),
+            left: w - margin - hint_w,
             top: footer_y,
             right: w - margin,
             bottom: h - s(4),
         };
         ui::draw_text(
             mem,
-            "Ctrl+Enter 翻译 · Esc 关闭",
+            hint,
             snapshot.small,
             snapshot.theme.muted,
             &hint_rect,
@@ -641,16 +648,10 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: usize, lparam
                 app::panel_translate_now();
                 return 0;
             }
-            if id == EDIT_SRC_ID && code == EN_CHANGE {
-                app::panel_source_changed();
-                return 0;
-            }
             0
         }
         WM_TIMER => {
-            if wparam == app::TIMER_PANEL_DEBOUNCE {
-                app::panel_debounce_fired();
-            } else if wparam == app::TIMER_PANEL_COPY {
+            if wparam == app::TIMER_PANEL_COPY {
                 app::panel_timer_copy();
             }
             0
@@ -753,12 +754,18 @@ unsafe extern "system" fn child_subclass(
                 app::hide_panel();
                 return 0;
             }
-            let ctrl = (GetKeyState(0x11) as u16 & 0x8000) != 0;
-            if kind == 1 && ctrl && wparam == VK_RETURN as usize {
-                with_app(|a| a.suppress_enter = true);
-                app::panel_translate_now();
-                return 0;
+            if kind == 1 && wparam == VK_RETURN as usize {
+                // Enter translates, Shift+Enter inserts a newline. While an
+                // IME composition is active, Enter belongs to the IME: let the
+                // default handler commit the composition instead.
+                if !ime_composing(hwnd) && !shift_down() {
+                    with_app(|a| a.suppress_enter = true);
+                    app::panel_translate_now();
+                    return 0;
+                }
+                return DefSubclassProc(hwnd, msg, wparam, lparam);
             }
+            let ctrl = key_down(VK_CONTROL as i32);
             if kind == 2 && ctrl && wparam == VK_C as usize {
                 let selection = SendMessageW(hwnd, EM_GETSEL, 0, 0) as u32;
                 let start = selection & 0xFFFF;
@@ -787,6 +794,28 @@ unsafe extern "system" fn child_subclass(
             DefSubclassProc(hwnd, msg, wparam, lparam)
         }
         _ => DefSubclassProc(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn key_down(vk: i32) -> bool {
+    unsafe { (GetKeyState(vk) as u16 & 0x8000) != 0 }
+}
+
+fn shift_down() -> bool {
+    key_down(VK_SHIFT as i32)
+}
+
+/// True while an IME (e.g. a Chinese input method) has an uncommitted
+/// composition for this control.
+fn ime_composing(hwnd: HWND) -> bool {
+    unsafe {
+        let himc = ImmGetContext(hwnd);
+        if himc.is_null() {
+            return false;
+        }
+        let len = ImmGetCompositionStringW(himc, GCS_COMPSTR, null_mut(), 0);
+        ImmReleaseContext(hwnd, himc);
+        len > 0
     }
 }
 
